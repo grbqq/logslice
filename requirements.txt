@@ -1,0 +1,2 @@
+python-evtx>=0.7
+pytest>=7.0
