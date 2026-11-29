@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "logslice"
-version = "1.0.0"
+dynamic = ["version"]
 description = "Slice logs and Windows EVTX into JSONL/CSV: pick fields, normalise timestamps, resolve date-order ambiguity."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -34,6 +34,9 @@ logslice = "logslice.cli:main"
 [project.urls]
 Homepage = "https://github.com/grbqq/logslice"
 Issues = "https://github.com/grbqq/logslice/issues"
+
+[tool.setuptools.dynamic]
+version = { attr = "logslice.__version__" }
 
 [tool.setuptools]
 packages = ["logslice"]

@@ -4,4 +4,4 @@ Ham log / EVTX dosyalarından seçili alanları çıkarıp JSONL veya CSV'ye yaz
 Her kayıtta zaman damgası normalize edilir, bozuk satırlar sayılır.
 """
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"
