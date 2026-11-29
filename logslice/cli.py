@@ -17,7 +17,13 @@ from pathlib import Path
 from typing import Dict, List
 
 from .readers import read_any
-from .transform import extract, find_time, flatten
+from .transform import (
+    extract,
+    find_time,
+    flatten,
+    is_ambiguous_date,
+    resolve_tz,
+)
 from .writers import CSVWriter, JSONLWriter
 
 
@@ -29,13 +35,21 @@ def _fields_arg(text: str) -> List[str]:
 
 def cmd_slice(args) -> int:
     fields = _fields_arg(args.fields)
+    tz = resolve_tz(args.assume_tz)
     rows: List[Dict] = []
     errors = 0
+    ambiguous = 0
     for rec in read_any(args.inp):
         if "_parse_error" in rec:
             errors += 1
             continue
-        rows.append(extract(rec, fields))
+        flat = flatten(rec)
+        for v in flat.values():
+            if is_ambiguous_date(v):
+                ambiguous += 1
+                break
+        rows.append(extract(rec, fields, date_order=args.date_order,
+                            assume_tz=tz))
         if args.limit and len(rows) >= args.limit:
             break
 
@@ -50,6 +64,10 @@ def cmd_slice(args) -> int:
     print(f"{len(rows)} kayıt yazıldı"
           + (f" | {errors} ayrıştırılamayan satır atlandı" if errors else ""),
           file=sys.stderr)
+    if ambiguous and args.date_order == "dmy":
+        print(f"uyarı: {ambiguous} kayıtta belirsiz tarih (GG/AA vs AA/GG); "
+              f"GG/AA varsayıldı. Farklıysa --date-order mdy kullanın.",
+              file=sys.stderr)
     return 0
 
 
@@ -70,20 +88,28 @@ def cmd_fields(args) -> int:
 
 
 def cmd_check(args) -> int:
+    tz = resolve_tz(args.assume_tz)
     n = 0
     with_time = 0
     errors = 0
+    ambiguous = 0
     for rec in read_any(args.inp):
         n += 1
         if "_parse_error" in rec:
             errors += 1
             continue
-        if find_time(flatten(rec)):
+        flat = flatten(rec)
+        if any(is_ambiguous_date(v) for v in flat.values()):
+            ambiguous += 1
+        if find_time(flat, date_order=args.date_order, assume_tz=tz):
             with_time += 1
     print(f"kayıt       : {n}")
     print(f"ayrıştırma h: {errors}")
     print(f"zamanı olan : {with_time}"
           + (f" ({100 * with_time / max(1, n - errors):.1f}%)" if n else ""))
+    print(f"belirsiz tarih: {ambiguous}"
+          + (f" ({args.date_order.upper()} yorumlandı)" if ambiguous else ""))
+    print(f"saat dilimi : {args.assume_tz or 'UTC'} (saat dilimi yoksa)")
     return 0
 
 
@@ -97,6 +123,11 @@ def main(argv=None) -> int:
     s.add_argument("--format", choices=("jsonl", "csv"), default="jsonl")
     s.add_argument("--out", default=None, help="çıktı dosyası (yoksa stdout)")
     s.add_argument("--limit", type=int, default=0)
+    s.add_argument("--date-order", choices=("dmy", "mdy"), default="dmy",
+                   help="belirsiz sayısal tarihler için sıra (varsayılan: dmy)")
+    s.add_argument("--assume-tz", default="UTC",
+                   help="saat dilimi olmayan damgalar için dilim "
+                        "(UTC, +03:00, Europe/Istanbul)")
     s.set_defaults(func=cmd_slice)
 
     f = sub.add_parser("fields", help="mevcut alanları listele")
@@ -107,6 +138,10 @@ def main(argv=None) -> int:
 
     c = sub.add_parser("check", help="girdi sağlığını raporla")
     c.add_argument("--in", dest="inp", required=True)
+    c.add_argument("--date-order", choices=("dmy", "mdy"), default="dmy",
+                   help="belirsiz sayısal tarihler için sıra (varsayılan: dmy)")
+    c.add_argument("--assume-tz", default="UTC",
+                   help="saat dilimi olmayan damgalar için dilim")
     c.set_defaults(func=cmd_check)
 
     args = p.parse_args(argv)

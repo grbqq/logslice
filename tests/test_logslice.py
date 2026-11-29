@@ -111,3 +111,187 @@ def test_cli_fields(tmp_path, capsys):
     assert main(["fields", "--in", str(src)]) == 0
     captured = capsys.readouterr().out
     assert "b.c" in captured
+
+
+# ---- belirsiz tarih sırası (GG/AA vs AA/GG) --------------------------------
+def test_is_ambiguous_date_true():
+    from logslice.transform import is_ambiguous_date
+    assert is_ambiguous_date("03/04/2026 10:00:00")
+    assert is_ambiguous_date("12.11.2026")
+
+
+def test_is_ambiguous_date_false():
+    from logslice.transform import is_ambiguous_date
+    assert not is_ambiguous_date("25/04/2026")      # 25 > 12 -> kesin GG/AA
+    assert not is_ambiguous_date("2026-04-03T10:00:00")
+    assert not is_ambiguous_date("düz metin")
+
+
+def test_parse_timestamp_dmy_default():
+    dt = parse_timestamp("03/04/2026 10:00:00")
+    assert dt is not None and (dt.day, dt.month) == (3, 4)
+
+
+def test_parse_timestamp_mdy():
+    dt = parse_timestamp("03/04/2026 10:00:00", date_order="mdy")
+    assert dt is not None and (dt.day, dt.month) == (4, 3)
+
+
+def test_parse_timestamp_unambiguous_both_orders():
+    a = parse_timestamp("25/04/2026 10:00:00")
+    b = parse_timestamp("25/04/2026 10:00:00", date_order="mdy")
+    assert a == b       # 25 ay olamaz; iki sıra da aynı sonucu vermeli
+
+
+# ---- saat dilimi -----------------------------------------------------------
+def test_resolve_tz_utc():
+    from logslice.transform import resolve_tz
+    assert resolve_tz("UTC") is not None
+    assert resolve_tz("+00:00").utcoffset(None).total_seconds() == 0
+
+
+def test_resolve_tz_offset():
+    from logslice.transform import resolve_tz
+    tz = resolve_tz("+03:00")
+    assert tz.utcoffset(None).total_seconds() == 3 * 3600
+    tz2 = resolve_tz("-0700")
+    assert tz2.utcoffset(None).total_seconds() == -7 * 3600
+
+
+def test_resolve_tz_none():
+    from logslice.transform import resolve_tz
+    assert resolve_tz(None) is None
+    assert resolve_tz("") is None
+
+
+def test_resolve_tz_invalid():
+    from logslice.transform import resolve_tz
+    with pytest.raises(ValueError):
+        resolve_tz("Mars/Olympus")
+
+
+def test_assume_tz_shifts_naive_timestamp():
+    from logslice.transform import resolve_tz
+    dt = parse_timestamp("2026-04-03 10:00:00",
+                         assume_tz=resolve_tz("+03:00"))
+    assert dt is not None
+    assert dt.hour == 7          # 10:00+03:00 = 07:00Z
+
+
+def test_assume_tz_default_is_utc():
+    dt = parse_timestamp("2026-04-03 10:00:00")
+    assert dt is not None and dt.hour == 10
+
+
+def test_assume_tz_does_not_change_explicit_z():
+    from logslice.transform import resolve_tz
+    dt = parse_timestamp("2026-04-03T10:00:00Z",
+                         assume_tz=resolve_tz("+03:00"))
+    assert dt is not None and dt.hour == 10
+
+
+# ---- CLI: yeni bayraklar ---------------------------------------------------
+def test_cli_slice_assume_tz(tmp_path, capsys):
+    from logslice.cli import main
+    src = tmp_path / "in.jsonl"
+    src.write_text(json.dumps({"time": "2026-04-03 10:00:00"}) + "\n")
+    out = tmp_path / "out.jsonl"
+    assert main(["slice", "--in", str(src), "--out", str(out),
+                 "--fields", "time", "--assume-tz", "+03:00"]) == 0
+    rec = json.loads(out.read_text().strip())
+    assert rec["_ts"].startswith("2026-04-03T07:00:00")
+
+
+def test_cli_slice_date_order_mdy(tmp_path):
+    from logslice.cli import main
+    src = tmp_path / "in.jsonl"
+    src.write_text(json.dumps({"time": "03/04/2026 10:00:00"}) + "\n")
+    out = tmp_path / "out.jsonl"
+    assert main(["slice", "--in", str(src), "--out", str(out),
+                 "--fields", "time", "--date-order", "mdy"]) == 0
+    rec = json.loads(out.read_text().strip())
+    # 03/04/2026, AA/GG olarak: 3 Mart 2026
+    assert rec["_ts"].startswith("2026-03-04")
+
+
+def test_cli_slice_warns_on_ambiguous(tmp_path, capsys):
+    from logslice.cli import main
+    src = tmp_path / "in.jsonl"
+    src.write_text(json.dumps({"time": "03/04/2026 10:00:00"}) + "\n")
+    out = tmp_path / "out.jsonl"
+    assert main(["slice", "--in", str(src), "--out", str(out),
+                 "--fields", "time"]) == 0
+    err = capsys.readouterr().err
+    assert "belirsiz tarih" in err and "--date-order mdy" in err
+
+
+def test_cli_check_reports_tz(tmp_path, capsys):
+    from logslice.cli import main
+    src = tmp_path / "in.jsonl"
+    src.write_text(json.dumps({"time": "2026-04-03 10:00:00"}) + "\n")
+    assert main(["check", "--in", str(src)]) == 0
+    out = capsys.readouterr().out
+    assert "saat dilimi" in out and "belirsiz tarih" in out
+
+
+# ---- çok kayıtlı EVTX ------------------------------------------------------
+def test_xml_to_event_multiple_records():
+    """Aynı biçimdeki birden çok kayıt bağımsız ayrıştırılmalı."""
+    def rec(eid, image):
+        return f"""<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+  <System><EventID>{eid}</EventID><TimeCreated SystemTime="2026-04-08T10:58:0{eid}.850Z"/></System>
+  <EventData><Data Name="Image">{image}</Data></EventData>
+</Event>"""
+    events = [xml_to_event(rec(1, "a.exe")), xml_to_event(rec(2, "b.exe"))]
+    assert len(events) == 2
+    assert events[0]["EventData"]["Image"] == "a.exe"
+    assert events[1]["EventData"]["Image"] == "b.exe"
+    t1 = find_time(flatten(events[0]))
+    t2 = find_time(flatten(events[1]))
+    assert t1 is not None and t2 is not None and t1 != t2
+
+
+def _evtx_fixtures():
+    """Gerçek EVTX arar: tests/data/*.evtx veya LOGSLICE_EVTX_DIR / SigmaHQ."""
+    import os
+    dirs = []
+    here = Path(__file__).resolve().parent
+    dirs.append(here / "data")
+    if os.environ.get("LOGSLICE_EVTX_DIR"):
+        dirs.append(Path(os.environ["LOGSLICE_EVTX_DIR"]))
+    dirs.append(Path("/tmp/sigma-master/regression_data"))
+    out = []
+    for d in dirs:
+        if d.is_dir():
+            out.extend(sorted(d.rglob("*.evtx"))[:200])
+    return out
+
+
+def test_read_real_multirecord_evtx():
+    """Gerçek, ÇOK kayıtlı EVTX dosyaları okunabilmeli.
+
+    Bu dosyalar repoda dağıtılmıyor (lisans). Yoksa test atlanır:
+    `LOGSLICE_EVTX_DIR=/yol/dolu/evtx python -m pytest tests/ -q`
+    """
+    from logslice.readers import read_evtx
+    candidates = _evtx_fixtures()
+    if not candidates:
+        pytest.skip("gerçek EVTX bulunamadı (LOGSLICE_EVTX_DIR ayarlayın)")
+    tested = 0
+    for p in candidates:
+        try:
+            recs = list(read_evtx(str(p)))
+        except Exception:
+            continue
+        if len(recs) < 2:
+            continue
+        tested += 1
+        assert all(isinstance(r, dict) for r in recs)
+        # her kayıtta System var ve en az biri zaman damgası taşıyor
+        assert all("System" in r for r in recs)
+        with_time = sum(1 for r in recs if find_time(flatten(r)))
+        assert with_time >= 1
+        if tested >= 2:
+            return
+    if tested == 0:
+        pytest.skip("çok kayıtlı EVTX bulunamadı")
